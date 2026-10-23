@@ -9,7 +9,10 @@
 // The generated story is saved to data.seasonStory so the whole team (and
 // Android) can read it. Student names are not sent.
 const GEMINI_KEY_STORE = 'fll_gemini_key'; // old per-browser copy — migrated to ai-config
-const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash']; // first that works
+// Tried in order. Each model has its own free quota and load, so a busy (503)
+// or rate-limited (429) model falls through to the next one.
+const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const GEMINI_RETRY_WAITS = [3000, 8000]; // ms between retries of an overloaded model
 const STORY_INPUT_LIMIT = 60000; // characters of season data sent to the model
 
 function _aiConfigRef() { return window.db.collection(window.FB_PROJECT).doc('ai-config'); }
@@ -107,6 +110,7 @@ const STORY_INSTRUCTIONS = `אתה עוזר לקבוצת FIRST LEGO League בי�
 async function _callGemini(key, input) {
   let lastErr = null;
   for (const model of GEMINI_MODELS) {
+   for (let attempt = 0; ; attempt++) {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -124,11 +128,18 @@ async function _callGemini(key, input) {
       break;
     }
     const msg = (body.error && body.error.message) || res.statusText;
-    if (res.status === 404) { lastErr = msg; continue; } // model name not available — try the next
     if (res.status === 400 && /api key/i.test(msg)) throw new Error('המפתח לא תקין. בדקו אותו בהגדרות.');
     if (res.status === 403) throw new Error('אין הרשאה למפתח הזה (בדקו שהוא מ-Google AI Studio).');
-    if (res.status === 429) throw new Error('הגעתם למגבלת השימוש החינמית לעכשיו. נסו שוב מאוחר יותר.');
+    if (res.status >= 500) { // overloaded ("high demand") — wait and retry, then the next model
+      lastErr = 'שרתי Gemini של Google עמוסים כרגע. נסו שוב בעוד כמה דקות.';
+      if (attempt < GEMINI_RETRY_WAITS.length) { await new Promise(r => setTimeout(r, GEMINI_RETRY_WAITS[attempt])); continue; }
+      break;
+    }
+    if (res.status === 429) { lastErr = 'הגעתם למגבלת השימוש החינמית לעכשיו. נסו שוב מאוחר יותר.'; break; }
+    if (res.status === 404) { lastErr = lastErr || msg; break; } // model name not available
     throw new Error(msg);
+   }
+   if (lastErr && lastErr.startsWith('ה-AI')) break; // got an empty answer — don't retry other models
   }
   throw new Error(lastErr || 'שגיאה לא ידועה');
 }

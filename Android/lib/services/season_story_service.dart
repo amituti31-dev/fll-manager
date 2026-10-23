@@ -10,7 +10,10 @@ import '../widgets/month_calendar.dart' show coreValueStyles;
 /// The Gemini key is the team's, read from the mentor-only ai-config doc.
 /// Student/author names are never sent.
 class SeasonStoryService {
-  static const models = ['gemini-flash-latest', 'gemini-2.5-flash']; // first that works
+  // Tried in order. Each model has its own free quota and load, so a busy (503)
+  // or rate-limited (429) model falls through to the next one.
+  static const models = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  static const _retryWaits = [Duration(seconds: 3), Duration(seconds: 8)]; // overloaded model
   static const _inputLimit = 60000;
 
   static const instructions = '''אתה עוזר לקבוצת FIRST LEGO League בישראל לכתוב את "סיפור העונה" שלה, על סמך התיעוד שהקבוצה אספה לאורך העונה (מפגשים, תיעודים יומיים, פתקי ערכי ליבה ואבני דרך).
@@ -70,6 +73,7 @@ class SeasonStoryService {
   static Future<(String, String)> generate(String key, String input) async {
     String? lastErr;
     for (final model in models) {
+     for (var attempt = 0; ; attempt++) {
       final res = await http.post(
         Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
         headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
@@ -89,11 +93,18 @@ class SeasonStoryService {
         break;
       }
       final msg = (body['error'] as Map?)?['message']?.toString() ?? 'HTTP ${res.statusCode}';
-      if (res.statusCode == 404) { lastErr = msg; continue; } // model not available — try the next
       if (res.statusCode == 400 && msg.toLowerCase().contains('api key')) throw 'המפתח לא תקין. בדקו אותו בהגדרות.';
       if (res.statusCode == 403) throw 'אין הרשאה למפתח הזה (בדקו שהוא מ-Google AI Studio).';
-      if (res.statusCode == 429) throw 'הגעתם למגבלת השימוש החינמית לעכשיו. נסו שוב מאוחר יותר.';
+      if (res.statusCode >= 500) { // overloaded ("high demand") — wait and retry, then the next model
+        lastErr = 'שרתי Gemini של Google עמוסים כרגע. נסו שוב בעוד כמה דקות.';
+        if (attempt < _retryWaits.length) { await Future.delayed(_retryWaits[attempt]); continue; }
+        break;
+      }
+      if (res.statusCode == 429) { lastErr = 'הגעתם למגבלת השימוש החינמית לעכשיו. נסו שוב מאוחר יותר.'; break; }
+      if (res.statusCode == 404) { lastErr ??= msg; break; } // model name not available
       throw msg.substring(0, math.min(msg.length, 200));
+     }
+     if (lastErr.startsWith('ה-AI')) break; // empty answer — don't try other models
     }
     throw lastErr ?? 'שגיאה לא ידועה';
   }
