@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'firebase_options.dart';
 import 'providers/app_provider.dart';
 import 'screens/auth/login_screen.dart';
+import 'screens/auth/profile_picker_screen.dart';
 import 'screens/shell_screen.dart';
 import 'services/notification_service.dart';
 import 'theme/app_theme.dart';
@@ -115,7 +116,7 @@ class _RootRouter extends StatefulWidget {
 }
 
 class _RootRouterState extends State<_RootRouter> {
-  static const _currentVersion = '1.0.50';
+  static const _currentVersion = '1.0.51';
   bool _updateChecked = false;
 
   // Check for an update as soon as the app opens — on the login screen too,
@@ -194,6 +195,7 @@ class _RootRouterState extends State<_RootRouter> {
       AppStatus.loading         => const _SplashScreen(),
       AppStatus.unauthenticated => const LoginScreen(),
       AppStatus.needsTeam       => const LoginScreen(),
+      AppStatus.pickProfile     => const ProfilePickerScreen(),
       AppStatus.ready           => const ShellScreen(),
     };
   }

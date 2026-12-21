@@ -8,6 +8,7 @@ function initApp() {
   document.getElementById('app').style.display = 'flex';
   applyTheme(state.theme);
   updateAdminUI();
+  updateSwitchProfileUI();
   populateAll();
   navigate('dashboard');
   try { checkTaskReminders(); } catch(e) {}

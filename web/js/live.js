@@ -57,13 +57,15 @@ async function liveReload() {
   if (window._restoreInProgress || !window.FB_PROJECT) return;
   if (window._savePending) { scheduleLiveReload(1500); return; }
   if (_isTyping()) { _liveDeferred = true; return; }
-  const myEmail = state.currentUser?.email;
+  const myId = state.currentUser?.id;
   const wasAdmin = state.isAdmin;
   try {
     await loadState();
   } catch (e) { console.warn('Live reload:', e); return; }
-  const me = (state.members || []).find(m => m.email === myEmail);
+  // By id — several members may share one login email.
+  const me = (state.members || []).find(m => String(m.id) === String(myId));
   if (me) state.currentUser = me;
+  try { updateSwitchProfileUI(); } catch (e) {}
   state.isAdmin = wasAdmin; // keep the current mentor/student view mode
   try { populateAll(); } catch (e) { console.warn('Live render:', e); }
   try { updateAdminUI(); } catch (e) {}

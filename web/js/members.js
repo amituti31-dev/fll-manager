@@ -56,8 +56,14 @@ async function saveMember() {
   if (!email) { notify('נדרש אימייל', 'error'); return; }
   // Validate email format
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { notify('אימייל לא תקין', 'error'); return; }
-  if (state.members.find(m => m.email === email)) { notify('אימייל כבר קיים בקבוצה', 'error'); return; }
   const role = document.getElementById('member-role').value;
+  // אימייל משותף: כמה חברים יכולים להיכנס עם אותו אימייל — בשם שונה, ובאותה
+  // רמת הרשאה (ההרשאה בשרת נקבעת לפי האימייל, לא לפי החבר)
+  const sharing = membersForEmail(email);
+  if (sharing.some(m => _normName(m.name) === _normName(name))) { notify('חבר בשם הזה כבר קיים עם האימייל הזה', 'error'); return; }
+  if (sharing.length && sharing.some(m => (m.role === 'admin') !== (role === 'admin'))) {
+    notify('באימייל משותף כל החברים צריכים להיות מנטורים, או כולם תלמידים', 'error'); return;
+  }
   const colors = ['#3d7fff','#00d4a0','#ff6b35','#f5c842','#ff4d6d','#9c6fe4'];
   state.members.push({
     id: Date.now().toString(),
@@ -69,9 +75,11 @@ async function saveMember() {
   await saveState(); closeModal('modal-member'); renderMembers();
 
   // רשום את החבר החדש ב-registry כדי שיוכל למצוא את הקבוצה
-  if (window.FB_PROJECT) {
+  if (sharing.length) {
+    notify(`✅ ${name} נוסף — נכנס עם האימייל המשותף ובוחר את שמו`, 'success');
+  } else if (window.FB_PROJECT) {
     try {
-      await registerUserToTeam(email, window.FB_PROJECT, role);
+      await registerUserToTeam(email, window.FB_PROJECT, role === 'admin' ? 'admin' : 'student');
       notify(`✅ ${name} נוסף לקבוצה — יכול להתחבר עם האימייל הזה`, 'success');
     } catch(e) {
       notify(`✅ ${name} נוסף, אך ההרשמה לרשת נכשלה — שלח לו את קוד ההצטרפות`, 'warning');
@@ -87,12 +95,8 @@ async function removeMember(id) {
   // הסר מהרשימה
   state.members = state.members.filter(m => String(m.id) !== String(id));
   // מחק מרגיסטרי
-  if (window.db && member?.email) {
-    try {
-      const key = member.email.replace(/[.@]/g, '_');
-      await window.db.collection(window.FB_REGISTRY).doc(key).delete();
-    } catch(e) { console.warn('Registry delete failed:', e); }
-  }
+  // מחק מרגיסטרי — רק אם אף חבר אחר לא נכנס עם אותו אימייל (חשבון משותף)
+  if (member?.email) await unregisterEmailIfUnused(member.email);
   saveState(); renderMembers();
   notify('✅ חבר הוסר מהקבוצה ומבסיס הנתונים', 'success');
 }
@@ -110,12 +114,10 @@ async function deleteMyAccount() {
     // הסר מרשימת חברים
     state.members = state.members.filter(m => String(m.id) !== String(id));
     await saveState();
-    // מחק מרגיסטרי
-    if (window.db && email) {
-      const key = email.replace(/[.@]/g, '_');
-      await window.db.collection(window.FB_REGISTRY).doc(key).delete();
-    }
+    // מחק מרגיסטרי — רק אם אף חבר אחר לא נכנס עם אותו אימייל (חשבון משותף)
+    await unregisterEmailIfUnused(email);
     // התנתק
+    forgetMemberId();
     if (window.auth) await window.auth.signOut();
     try { localStorage.removeItem('fll_team_id'); } catch(e) {}
     notify('✅ החשבון נמחק', 'success');
@@ -137,9 +139,8 @@ async function leaveTeam() {
   const { email, id } = state.currentUser;
   state.members = state.members.filter(m => String(m.id) !== String(id));
   await saveState();
-  if (window.db && email) {
-    try { await window.db.collection(window.FB_REGISTRY).doc(email.replace(/[.@]/g, '_')).delete(); } catch(e) {}
-  }
+  await unregisterEmailIfUnused(email);
+  forgetMemberId();
   if (window.auth) await window.auth.signOut();
   try { localStorage.removeItem('fll_team_id'); } catch(e) {}
   notify('✅ יצאת מהקבוצה', 'success');
@@ -182,11 +183,21 @@ async function deleteTeam() {
   try {
     const teamId = window.FB_PROJECT;
     if (window.db && teamId) {
-      const deletions = [
-        window.db.collection(teamId).doc('settings').delete().catch(() => {}),
-        window.db.collection(teamId).doc('data').delete().catch(() => {}),
-        window.db.collection(teamId).doc('admin-data').delete().catch(() => {}),
-      ];
+      const team = window.db.collection(teamId);
+      // Photos and the judging PDF's parts first — subcollections and extra
+      // docs aren't removed with their parent, and need settings/the
+      // registry (deleted below) for the rules to still let us in.
+      try { const g = await _photoCollRef('gallery').get(); await Promise.all(g.docs.map(d => d.ref.delete())); } catch (e) {}
+      try { await deleteAllImprovementPhotos(); } catch (e) {}
+      try { await _deleteJudgingPdfDocs(); } catch (e) {}
+      const otherDocs = ['data', 'admin-data', 'archives', 'gallery', 'improvements', 'links',
+        'strategy', 'chats', 'ai-config',
+        ...(state.seasons || []).filter(x => x.name).map(x => 'archive_' + String(x.name).replace(/\s+/g, '-'))];
+      await Promise.all(otherDocs.map(id => team.doc(id).delete().catch(() => {})));
+      await team.doc('settings').delete().catch(() => {});
+      // Registry entries last — the rules check them to allow the deletes above.
+      const deletions = [];
+      if (state.juniorCode) deletions.push(window.db.collection(window.FB_REGISTRY).doc('junior_' + state.juniorCode).delete().catch(() => {}));
       if (state.mentorCode)  deletions.push(window.db.collection(window.FB_REGISTRY).doc('mentor_'  + state.mentorCode).delete().catch(() => {}));
       if (state.studentCode) deletions.push(window.db.collection(window.FB_REGISTRY).doc('student_' + state.studentCode).delete().catch(() => {}));
       state.members.forEach(m => {

@@ -123,6 +123,7 @@
       <div class="form-group" style="margin-top:8px">
         <label class="form-label">אימייל *</label>
         <input type="email" class="form-input" id="join-email" placeholder="האימייל שלך">
+        <div style="font-size:11px;color:var(--text3);margin-top:4px">👥 אפשר אימייל משותף לכמה חברים — כל אחד נכנס עם אותו אימייל וסיסמא ובוחר את שמו</div>
       </div>
       <div class="form-group" style="margin-top:8px">
         <input type="password" class="form-input" id="join-password" placeholder="סיסמא (לפחות 6 תווים)">
@@ -130,6 +131,18 @@
       <div id="join-login-error" style="color:var(--red);font-size:12px;min-height:18px;text-align:center;margin-top:4px"></div>
       <button class="btn btn-success" style="width:100%;padding:12px;margin-top:10px" data-action="join-with-code">🔗 הצטרף לקבוצה</button>
       <button data-action="login-goto" data-arg="choose" style="background:none;border:none;color:var(--text2);font-size:12px;cursor:pointer;margin-top:8px;width:100%">← חזור</button>
+    </div>
+
+    <!-- שלב ה: בחירת משתמש — כשכמה חברים נכנסים עם אותו אימייל -->
+    <div id="login-step-profile" style="display:none">
+      <div style="text-align:center;margin-bottom:16px">
+        <div style="font-size:40px">👥</div>
+        <div style="font-weight:800;font-size:18px;margin-top:8px">מי נכנס?</div>
+        <div style="color:var(--text2);font-size:13px;margin-top:4px">כמה חברים משתמשים באימייל הזה — בחר את שמך</div>
+      </div>
+      <div id="profile-list" style="display:flex;flex-direction:column;gap:8px"></div>
+      <button class="btn btn-ghost" id="profile-not-listed" style="width:100%;margin-top:12px" data-action="profile-not-listed">➕ אני לא ברשימה</button>
+      <button data-action="sign-out" style="background:none;border:none;color:var(--text2);font-size:12px;cursor:pointer;margin-top:8px;width:100%">🚪 התנתק</button>
     </div>
 
     <div class="pin-error" id="pin-error" style="margin-top:10px"></div>
@@ -288,6 +301,7 @@
           <button class="theme-btn" id="light-btn" data-action="set-theme" data-arg="light">☀️</button>
         </div>
         <button class="btn btn-primary btn-icon" id="topbar-add-btn" data-action="show-add-modal" title="הוסף תיעוד">＋</button>
+        <button class="btn btn-ghost btn-icon switch-profile-btn" data-action="switch-profile" title="החלף משתמש" style="font-size:16px;display:none">👥</button>
         <button class="btn btn-ghost btn-icon" data-action="sign-out" title="התנתק" style="font-size:16px">🚪</button>
       </div>
     </div>
@@ -862,6 +876,10 @@
           <div class="card" id="settings-account-card" style="border-color:var(--red)">
             <div class="card-header"><span class="card-icon">🗑️</span><span class="card-title">פעולות חשבון</span></div>
             <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="switch-profile-btn" style="display:none">
+                <p style="color:var(--text2);font-size:13px;margin-bottom:8px">כמה חברים נכנסים עם האימייל הזה — החלף למשתמש אחר במכשיר הזה.</p>
+                <button class="btn btn-ghost" style="width:100%" data-action="switch-profile">👥 החלף משתמש</button>
+              </div>
               <div>
                 <p style="color:var(--text2);font-size:13px;margin-bottom:8px">יציאה מהקבוצה — החשבון שלך ישמר, תוכל להצטרף מחדש עם קוד.</p>
                 <button class="btn btn-ghost" style="width:100%;border-color:var(--accent3);color:var(--accent3)" data-action="leave-team">🚪 צא מהקבוצה</button>
@@ -891,7 +909,7 @@
             <div class="card-header"><span class="card-icon">ℹ️</span><span class="card-title">אודות</span></div>
             <p style="color:var(--text2);font-size:13px;line-height:1.8">
               <strong>FLL Team Manager</strong><br>
-              גרסה 1.0.50<br>
+              גרסה 1.0.51<br>
               פותח עבור קבוצות FIRST LEGO League
             </p>
             <div style="margin-top:12px;background:var(--surface2);border-radius:10px;padding:12px">

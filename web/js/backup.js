@@ -44,10 +44,14 @@ async function createFullBackup() {
   try {
     const team = window.db.collection(window.FB_PROJECT);
     const docs = {};
-    await Promise.all(_backupDocIds().map(async id => {
+    const grab = async id => {
       const snap = await team.doc(id).get();
       if (snap.exists) docs[id] = _encFs(snap.data());
-    }));
+    };
+    await Promise.all(_backupDocIds().map(grab));
+    // The judging PDF's extra parts (judging_pdf_1, _2, … — see judging.js).
+    const pdfParts = (docs.judging_pdf && docs.judging_pdf.parts) || 1;
+    await Promise.all(Array.from({ length: pdfParts - 1 }, (_, i) => grab('judging_pdf_' + (i + 1))));
     const photos = {};
     for (const anchor of ['gallery', 'improvements']) {
       const snap = await team.doc(anchor).collection('photos').get();

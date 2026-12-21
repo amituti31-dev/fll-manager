@@ -521,8 +521,17 @@ class _AddMemberDialogState extends State<_AddMemberDialog> {
             if (_nameCtrl.text.trim().isEmpty || _emailCtrl.text.trim().isEmpty) return;
             final prov = context.read<AppProvider>();
             final emailLower = _emailCtrl.text.trim().toLowerCase();
-            if (prov.members.any((m) => m.email == emailLower)) {
-              setState(() => _error = 'כבר קיים חבר עם אימייל זה');
+            // Shared login (group email): several members may use one email —
+            // under different names, and all mentors or all non-mentors (the
+            // server-side role belongs to the email, not the member).
+            final sharing = prov.membersForEmail(emailLower);
+            final name = _nameCtrl.text.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+            if (sharing.any((m) => m.name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase() == name)) {
+              setState(() => _error = 'חבר בשם הזה כבר קיים עם האימייל הזה');
+              return;
+            }
+            if (sharing.any((m) => m.isAdmin != (_role == 'admin'))) {
+              setState(() => _error = 'באימייל משותף כל החברים צריכים להיות מנטורים, או כולם תלמידים');
               return;
             }
             final m = Member(

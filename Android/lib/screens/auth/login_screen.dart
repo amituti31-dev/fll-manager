@@ -34,6 +34,42 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _showSetup = false;
 
   @override
+  void initState() {
+    super.initState();
+    // Someone on a shared login who isn't on its list ("אני לא ברשימה") —
+    // open "join" with that email filled in.
+    final prov = context.read<AppProvider>();
+    final email = prov.joinPrefillEmail;
+    if (email != null) {
+      prov.joinPrefillEmail = null;
+      _step = _LoginStep.join;
+      _joinEmailCtrl.text = email;
+      _error = 'הזן את שמך, את קוד ההצטרפות ואת הסיסמה של החשבון המשותף';
+    }
+  }
+
+  // Joining with an email other members already use under other names.
+  Future<bool> _confirmAddShared(List<String> names) async {
+    final add = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text('אימייל משותף', style: TextStyle(color: AppColors.textPrimary)),
+        content: Text(
+          'עם האימייל הזה כבר נכנסים: ${names.join(', ')}\n\n'
+          'להוסיף את "${_joinNameCtrl.text.trim()}" כחבר נוסף שנכנס עם אותו אימייל?',
+          style: TextStyle(color: AppColors.textSecondary),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('כניסה כחבר קיים')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text('הוסף אותי')),
+        ],
+      ),
+    );
+    return add ?? false;
+  }
+
+  @override
   void dispose() {
     for (final c in [_emailCtrl, _passCtrl, _createEmailCtrl, _createPassCtrl,
         _joinNameCtrl, _joinCodeCtrl, _joinEmailCtrl, _joinPassCtrl,
@@ -70,7 +106,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       if (prov.status == AppStatus.needsTeam) {
         setState(() => _showSetup = true);
-      } else if (prov.status != AppStatus.ready) {
+      } else if (prov.status != AppStatus.ready && prov.status != AppStatus.pickProfile) {
         _setError('סטטוס לא צפוי: ${prov.status}');
       }
     } catch (e) {
@@ -157,6 +193,7 @@ class _LoginScreenState extends State<LoginScreen> {
         code: _joinCodeCtrl.text.trim().toUpperCase(),
         fullName: _joinNameCtrl.text.trim(),
         email: email,
+        confirmAddShared: _confirmAddShared,
       );
     } on FirebaseAuthException catch (e) {
       switch (e.code) {
@@ -174,7 +211,7 @@ class _LoginScreenState extends State<LoginScreen> {
           _setError(e.message ?? e.code);
       }
     } catch (e) {
-      _setError(e.toString());
+      _setError(e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) _setLoading(false);
     }
@@ -370,6 +407,11 @@ class _LoginScreenState extends State<LoginScreen> {
           caps: TextCapitalization.characters),
       SizedBox(height: 8),
       _input(_joinEmailCtrl, 'אימייל', TextInputType.emailAddress),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text('👥 אפשר אימייל משותף לכמה חברים — כל אחד נכנס עם אותו אימייל וסיסמה ובוחר את שמו',
+            style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+      ),
       SizedBox(height: 8),
       _input(_joinPassCtrl, 'סיסמה (לפחות 6 תווים)', TextInputType.text, obscure: true),
       Align(

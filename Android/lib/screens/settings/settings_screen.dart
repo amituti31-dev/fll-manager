@@ -682,7 +682,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _Card(children: [
         _CardHeader('ℹ️', 'אודות'),
         SizedBox(height: 8),
-        Text('FLL Team Manager\nגרסה 1.0.50\nפותח עבור קבוצות FIRST LEGO League',
+        Text('FLL Team Manager\nגרסה 1.0.51\nפותח עבור קבוצות FIRST LEGO League',
             style: TextStyle(color: AppColors.textSecondary, fontSize: 13, height: 1.7)),
       ]),
       SizedBox(height: 12),
@@ -705,6 +705,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 foregroundColor: AppColors.red,
                 side: BorderSide(color: AppColors.red),
               ),
+            ),
+          ),
+        ]),
+        SizedBox(height: 12),
+      ],
+
+      // ── Switch user (shared login / group email) ─────
+      if (prov.isSharedLogin) ...[
+        _Card(children: [
+          _CardHeader('👥', 'החלפת משתמש'),
+          SizedBox(height: 8),
+          Text('כמה חברים נכנסים עם האימייל הזה — החלף למשתמש אחר במכשיר הזה.',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.5)),
+          SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => prov.switchProfile(),
+              icon: Text('👥'),
+              label: Text('החלף משתמש'),
             ),
           ),
         ]),
@@ -737,7 +757,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _Card(children: [
         _CardHeader('⚠️', 'מחיקת חשבון'),
         SizedBox(height: 8),
-        Text('מחיקת החשבון תסיר אותך מהקבוצה לצמיתות. הנתונים של הקבוצה לא יימחקו.',
+        Text(prov.isSharedLogin
+                ? 'האימייל משותף לכמה חברים — רק אתה תוסר מהקבוצה, והחשבון המשותף ישאר לשאר החברים.'
+                : 'מחיקת החשבון תסיר אותך מהקבוצה לצמיתות. הנתונים של הקבוצה לא יימחקו.',
             style: TextStyle(fontSize: 12, color: AppColors.textSecondary, height: 1.5)),
         SizedBox(height: 12),
         SizedBox(

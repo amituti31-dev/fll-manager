@@ -46,3 +46,8 @@ app.*.map.json
 android/.gradle/
 android/local.properties
 android/app/google-services.json
+
+# Release signing key — never commit (kept in ~/fll-manager-signing/)
+key.properties
+*.jks
+*.keystore

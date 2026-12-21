@@ -9,7 +9,9 @@ import '../services/season_story_service.dart';
 import '../services/notification_service.dart';
 import '../theme/app_theme.dart';
 
-enum AppStatus { loading, unauthenticated, needsTeam, ready }
+// pickProfile: signed in with a login several members share (a group email) —
+// waiting for the person to pick which of them they are (profileChoices).
+enum AppStatus { loading, unauthenticated, needsTeam, pickProfile, ready }
 
 class AppProvider extends ChangeNotifier {
   AppStatus status = AppStatus.loading;
@@ -149,6 +151,108 @@ class AppProvider extends ChangeNotifier {
     await _loginWithFirebaseUser(fbUser.email!);
   }
 
+  // ─── Shared logins (group email) ───────────────────
+  // Several members may sign in with the same email (one team account instead
+  // of a personal email each). Each is still its own entry in [members] with
+  // its own id; the device remembers which of them is using it
+  // (member_pref.txt), and asks (AppStatus.pickProfile) when it doesn't know.
+  // The registry/rules key is still the email, so everyone sharing it shares
+  // its server-side role. Same scheme as web (membersForEmail in state.js).
+
+  /// Members to pick from while [status] is [AppStatus.pickProfile].
+  List<Member> profileChoices = [];
+  /// Set when someone on a shared login isn't on its list: the login screen
+  /// opens on "join" with this email filled in.
+  String? joinPrefillEmail;
+
+  static bool _emailEq(String? a, String? b) =>
+      a != null && b != null && a.isNotEmpty && a.toLowerCase() == b.toLowerCase();
+  static String _normName(String n) => n.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
+  List<Member> membersForEmail(String? email) => members.where((m) => _emailEq(m.email, email)).toList();
+
+  /// True when other members sign in with the same email as the current one.
+  bool get isSharedLogin => currentUser != null && membersForEmail(currentUser!.email).length > 1;
+
+  /// The registry role for an email: admin if any member using it is a mentor,
+  /// so picking a student profile on a shared mentor login never downgrades it.
+  String _registryRoleForEmail(String email) =>
+      membersForEmail(email).any((m) => m.isAdmin) ? 'admin' : 'student';
+
+  /// An id for a new member: the auth uid (as before) unless someone sharing
+  /// this login already has it.
+  String _newMemberId() {
+    final uid = FirebaseService.currentUser!.uid;
+    bool taken(String id) => members.any((m) => m.id == id);
+    if (!taken(uid)) return uid;
+    var n = DateTime.now().microsecondsSinceEpoch;
+    while (taken('$uid-${n.toRadixString(36)}')) { n++; }
+    return '$uid-${n.toRadixString(36)}';
+  }
+
+  Future<File> _memberPrefFile() async =>
+      File('${(await getApplicationDocumentsDirectory()).path}/member_pref.txt');
+  Future<String?> _rememberedMemberId() async {
+    try {
+      final f = await _memberPrefFile();
+      return await f.exists() ? (await f.readAsString()).trim() : null;
+    } catch (_) { return null; }
+  }
+  Future<void> _rememberMemberId(String id) async {
+    try { await (await _memberPrefFile()).writeAsString(id); } catch (_) {}
+  }
+  Future<void> _forgetMemberId() async {
+    try { final f = await _memberPrefFile(); if (await f.exists()) await f.delete(); } catch (_) {}
+  }
+
+  /// Remove the email's registry entry only when no remaining member uses it —
+  /// otherwise the others sharing the login would lose access.
+  Future<void> _unregisterEmailIfUnused(String email) async {
+    if (membersForEmail(email).isNotEmpty) return;
+    try { await FirebaseService.unregisterUserFromTeam(email); } catch (_) {}
+  }
+
+  /// The person picked their name on the "who's signing in?" screen.
+  Future<void> chooseProfile(Member m) async {
+    if (teamId == null) return;
+    await _finishLogin(m);
+  }
+
+  /// "I'm not on the list": sign out and open join with this email, so they
+  /// join with the team code, the shared email + password and their own name.
+  Future<void> profileNotListed() async {
+    joinPrefillEmail = FirebaseService.currentUser?.email;
+    await signOut();
+  }
+
+  /// Switch to another member sharing this login.
+  Future<void> switchProfile() async {
+    final choices = membersForEmail(currentUser?.email);
+    if (choices.length < 2) return;
+    await _forgetMemberId();
+    _stopLiveSync();
+    profileChoices = choices;
+    status = AppStatus.pickProfile;
+    notifyListeners();
+  }
+
+  Future<void> _finishLogin(Member member) async {
+    final email = FirebaseService.currentUser?.email ?? member.email;
+    currentUser = member;
+    isAdmin = member.isAdmin;
+    profileChoices = [];
+    await _rememberMemberId(member.id);
+    // Self-heal: keep the registry's role in sync on every login, so a role
+    // recorded before this field existed (or changed since) stays correct
+    // for the Firestore isMentor() check without needing a manual rejoin.
+    // The registry/rules only know admin|student — a junior mentor is a
+    // student there; on a shared login it's the role of the whole login.
+    try { await FirebaseService.registerUserToTeam(email, teamId!, _registryRoleForEmail(email)); } catch (_) {}
+    status = AppStatus.ready;
+    _startLiveSync();
+    notifyListeners();
+  }
+
   Future<void> _loginWithFirebaseUser(String email) async {
     final tid = await FirebaseService.findTeamForUser(email);
     if (tid == null) {
@@ -160,10 +264,22 @@ class AppProvider extends ChangeNotifier {
     _resetToDefaults();
     teamId = tid;
     await loadTeamData();
-    var member = members.firstWhere(
-      (m) => m.email == email,
-      orElse: () => Member(id: '', name: '', email: email, role: 'student', color: AppColors.avatarColors[0]),
-    );
+    // Several members may share this login — one match signs straight in (as
+    // before); with more, use the one this device remembers, or ask.
+    final mine = membersForEmail(email);
+    if (mine.length > 1) {
+      final saved = await _rememberedMemberId();
+      final remembered = mine.where((m) => m.id == saved).firstOrNull;
+      if (remembered != null) { await _finishLogin(remembered); return; }
+      _stopLiveSync();
+      profileChoices = mine;
+      status = AppStatus.pickProfile;
+      notifyListeners();
+      return;
+    }
+    var member = mine.isNotEmpty
+        ? mine.first
+        : Member(id: '', name: '', email: email, role: 'student', color: AppColors.avatarColors[0]);
     if (member.id.isEmpty) {
       // Registered to this team but missing from the member list (students who
       // joined before self-join was allowed weren't saved) — add them now.
@@ -171,7 +287,7 @@ class AppProvider extends ChangeNotifier {
       final fbUser = FirebaseService.currentUser;
       if (role != null && fbUser != null) {
         final healed = Member(
-          id: fbUser.uid,
+          id: _newMemberId(),
           name: (fbUser.displayName?.isNotEmpty ?? false) ? fbUser.displayName! : email.split('@').first,
           email: email,
           role: role,
@@ -185,15 +301,13 @@ class AppProvider extends ChangeNotifier {
         }
       }
     }
+    if (member.id.isNotEmpty) {
+      await _finishLogin(member);
+      return;
+    }
+    // Registered but couldn't be added to the list — same as before.
     currentUser = member;
     isAdmin = member.isAdmin;
-    // Self-heal: keep the registry's role in sync on every login, so a role
-    // recorded before this field existed (or changed since) stays correct
-    // for the Firestore isMentor() check without needing a manual rejoin.
-    if (member.id.isNotEmpty) {
-      // The registry/rules only know admin|student — a junior mentor is a student there.
-      await FirebaseService.registerUserToTeam(email, tid, member.isAdmin ? 'admin' : 'student');
-    }
     status = AppStatus.ready;
     _startLiveSync();
     notifyListeners();
@@ -288,6 +402,12 @@ class AppProvider extends ChangeNotifier {
         missionExtra = raw.map((k, v) =>
             MapEntry(int.tryParse(k) ?? 0, MissionExtra.fromMap(Map<String, dynamic>.from(v as Map))));
       }
+    }
+
+    // A PDF uploaded on web has its details in admin-data.judgingDoc.
+    final webPdfDoc = adminData?['judgingDoc'];
+    if (judgingPdfName == null && webPdfDoc is Map && webPdfDoc['name'] is String) {
+      judgingPdfName = webPdfDoc['name'] as String;
     }
 
     if (adminData != null) {
@@ -503,14 +623,15 @@ class AppProvider extends ChangeNotifier {
   Future<void> _liveReload() async {
     if (teamId == null || status != AppStatus.ready) return;
     if (_savesInFlight > 0) { _scheduleLiveReload(const Duration(milliseconds: 1500)); return; }
-    final email = currentUser?.email;
+    final myId = currentUser?.id;
     final admin = isAdmin;
     try {
       await loadTeamData();
     } catch (_) {
       return;
     }
-    final me = members.where((m) => m.email == email).firstOrNull;
+    // By id — several members may share one login email.
+    final me = members.where((m) => m.id == myId).firstOrNull;
     if (me != null) currentUser = me;
     isAdmin = admin;
     notifyListeners();
@@ -680,6 +801,8 @@ class AppProvider extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    await _forgetMemberId();
+    profileChoices = [];
     await FirebaseService.signOut();
     _resetToDefaults();
     status = AppStatus.unauthenticated;
@@ -758,7 +881,15 @@ class AppProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> joinTeam({required String code, required String fullName, required String email}) async {
+  /// [confirmAddShared] is asked when this email is already used by other
+  /// members under different names (a shared login): true adds [fullName] as
+  /// another member on it, false signs in as one of the existing ones.
+  Future<void> joinTeam({
+    required String code,
+    required String fullName,
+    required String email,
+    Future<bool> Function(List<String> existingNames)? confirmAddShared,
+  }) async {
     // Each step is named in the error so a failure (e.g. permission-denied)
     // says where it happened.
     Future<T> step<T>(String name, Future<T> Function() run) async {
@@ -792,13 +923,41 @@ class AppProvider extends ChangeNotifier {
     teamId = tid;
     await step('טעינת נתוני הקבוצה', () => loadTeamData());
 
-    final existing = members.firstWhere((m) => m.email == email, orElse: () => Member(id: '', name: '', email: '', role: '', color: AppColors.avatarColors[0]));
-    if (existing.id.isNotEmpty) {
+    // Already a member? On a shared login (group email) that's decided by name.
+    final mine = membersForEmail(email);
+    Member? existing = mine.where((m) => _normName(m.name) == _normName(fullName)).firstOrNull;
+    if (existing == null && mine.isNotEmpty && registeredRole != null
+        && (codeRole == 'admin') != (registeredRole == 'admin')) {
+      // A shared login is all mentors or all students — the server-side role
+      // belongs to the email, so a mentor and a student can't share one.
+      _resetToDefaults();
+      teamId = null;
+      await FirebaseService.signOut();
+      status = AppStatus.unauthenticated;
+      notifyListeners();
+      throw Exception(codeRole == 'admin'
+          ? 'האימייל הזה משמש תלמידים — מנטור צריך להצטרף עם אימייל משלו (או אימייל משותף למנטורים בלבד)'
+          : 'האימייל הזה משמש מנטורים — תלמידים צריכים להצטרף עם אימייל אחר (למשל אימייל משותף לתלמידים)');
+    }
+    if (existing == null && mine.isNotEmpty) {
+      final add = confirmAddShared == null ? true : await confirmAddShared(mine.map((m) => m.name).toList());
+      if (!add) {
+        if (mine.length == 1) {
+          existing = mine.first;
+        } else {
+          profileChoices = mine;
+          status = AppStatus.pickProfile;
+          notifyListeners();
+          return;
+        }
+      }
+    }
+    if (existing != null) {
       currentUser = existing;
       isAdmin = existing.isAdmin;
     } else {
       final newMember = Member(
-        id: FirebaseService.currentUser!.uid,
+        id: _newMemberId(),
         name: fullName,
         email: email,
         role: role,
@@ -814,6 +973,7 @@ class AppProvider extends ChangeNotifier {
         await step('הוספה לרשימת החברים', () => FirebaseService.addSelfToMembers(tid, newMember.toMap()));
       }
     }
+    await _rememberMemberId(currentUser!.id);
     status = AppStatus.ready;
     _startLiveSync();
     notifyListeners();
@@ -1155,11 +1315,14 @@ class AppProvider extends ChangeNotifier {
   // ─── Members ──────────────────────────────────────
 
   Future<void> addMember(Member m) async {
+    // A shared login (email already used by another member) keeps its entry.
+    final shared = membersForEmail(m.email).isNotEmpty;
     members.add(m);
     notifyListeners();
     await _saveData();
-    if (teamId != null) {
-      await FirebaseService.registerUserToTeam(m.email, teamId!, m.role);
+    if (teamId != null && !shared) {
+      // The registry/rules only know admin|student — a junior is a student there.
+      await FirebaseService.registerUserToTeam(m.email, teamId!, m.isAdmin ? 'admin' : 'student');
     }
   }
 
@@ -1301,8 +1464,10 @@ class AppProvider extends ChangeNotifier {
     if (email != null && uid != null) {
       members.removeWhere((m) => m.id == uid);
       await _saveData();
-      await FirebaseService.unregisterUserFromTeam(email);
+      // Others sharing this login keep it — only the last one unregisters it.
+      await _unregisterEmailIfUnused(email);
     }
+    await _forgetMemberId();
     await FirebaseService.signOut();
     _resetToDefaults();
     status = AppStatus.unauthenticated;
@@ -1316,12 +1481,20 @@ class AppProvider extends ChangeNotifier {
   Future<void> deleteAccount({String? password}) async {
     final email = currentUser?.email;
     final uid = currentUser?.id;
+    // On a shared login (group email) the Firebase account belongs to everyone
+    // using it — remove only this member and keep the account.
+    final shared = isSharedLogin;
     if (email != null && uid != null) {
       members.removeWhere((m) => m.id == uid);
       await _saveData();
-      await FirebaseService.unregisterUserFromTeam(email);
+      await _unregisterEmailIfUnused(email);
     }
-    await FirebaseService.reauthAndDeleteUser(password: password);
+    await _forgetMemberId();
+    if (shared) {
+      await FirebaseService.signOut();
+    } else {
+      await FirebaseService.reauthAndDeleteUser(password: password);
+    }
     _resetToDefaults();
     status = AppStatus.unauthenticated;
     _stopLiveSync();
@@ -1431,15 +1604,28 @@ class AppProvider extends ChangeNotifier {
 
   // ─── Judging PDF ──────────────────────────────────
 
+  // The document's details: Android keeps the name in settings.judgingPdfName,
+  // web in admin-data.judgingDoc {name, uploadedBy, date} — both are written,
+  // and either one means there's a document.
   Future<void> setJudgingPdfName(String name) async {
     judgingPdfName = name;
     notifyListeners();
     await _saveSettings();
+    if (teamId != null) {
+      try {
+        await FirebaseService.saveAdminData(teamId!, {'judgingDoc': {
+          'name': name,
+          'uploadedBy': currentUser?.name ?? '',
+          'date': DateTime.now().toIso8601String().split('T')[0],
+        }});
+      } catch (_) {}
+    }
   }
 
   Future<void> removeJudgingPdf() async {
-    if (teamId != null && judgingPdfName != null) {
-      await FirebaseService.deleteJudgingPdf(teamId!);
+    if (teamId != null) {
+      try { await FirebaseService.deleteJudgingPdf(teamId!); } catch (_) {}
+      try { await FirebaseService.saveAdminData(teamId!, {'judgingDoc': null}); } catch (_) {}
     }
     judgingPdfName = null;
     notifyListeners();

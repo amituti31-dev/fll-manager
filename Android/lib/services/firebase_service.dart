@@ -109,7 +109,8 @@ class FirebaseService {
       await _db.runTransaction((tx) async {
         final snap = await tx.get(ref);
         final members = List<dynamic>.from((snap.data()?['members'] as List?) ?? const []);
-        if (members.any((m) => m is Map && m['email'] == member['email'])) return;
+        // Dedupe by id, not email — several people may share one login (group email).
+        if (members.any((m) => m is Map && m['id'] == member['id'])) return;
         tx.set(ref, {'members': [...members, member]}, SetOptions(merge: true));
       });
       return true;
@@ -242,6 +243,8 @@ class FirebaseService {
     // per-photo docs need an explicit sweep.
     final gallerySnap = await _galleryPhotosRef(teamId).get();
     final improvementsSnap = await _improvementPhotosRef(teamId).get();
+    // The judging PDF's extra parts (judging_pdf_1, _2, …) before the rest.
+    try { await deleteJudgingPdf(teamId); } catch (_) {}
 
     final futures = <Future>[
       _db.collection(teamId).doc('settings').delete(),
@@ -253,17 +256,21 @@ class FirebaseService {
       _db.collection(teamId).doc('improvements').delete(),
       _db.collection(teamId).doc('links').delete(),
       _db.collection(teamId).doc('strategy').delete(),
+      _db.collection(teamId).doc('ai-config').delete(),
       for (final doc in gallerySnap.docs) doc.reference.delete(),
       for (final doc in improvementsSnap.docs) doc.reference.delete(),
-
+    ];
+    await Future.wait(futures);
+    // Registry entries last — the rules check them to let a mentor delete the
+    // team's documents above, so removing them in parallel could refuse some.
+    await Future.wait([
       if (mentorCode != null)
         _db.collection(_registry).doc('mentor_$mentorCode').delete(),
       if (studentCode != null)
         _db.collection(_registry).doc('student_$studentCode').delete(),
       for (final email in memberEmails)
         _db.collection(_registry).doc(email.replaceAll(RegExp(r'[.@]'), '_')).delete(),
-    ];
-    await Future.wait(futures);
+    ]);
   }
 
   // ─── Chat Realtime ─────────────────────────────────
@@ -375,6 +382,9 @@ class FirebaseService {
       }
     }
     await Future.wait(ids.map(grab));
+    // The judging PDF's extra parts (judging_pdf_1, _2, …).
+    final pdfParts = ((docs['judging_pdf'] as Map?)?['parts'] as num?)?.toInt() ?? 1;
+    await Future.wait([for (var i = 1; i < pdfParts; i++) grab('judging_pdf_$i')]);
     // One archive_<season> doc per archived season (written by web's "new season").
     final seasons = (docs['admin-data'] as Map?)?['seasons'];
     if (seasons is List) {
@@ -554,20 +564,61 @@ class FirebaseService {
 
   // ─── Judging PDF ───────────────────────────────────
 
-  static Future<void> saveJudgingPdf(String teamId, Uint8List bytes, String name) async {
-    await _db.collection(teamId).doc('judging_pdf').set({
-      'name': name,
-      'data': base64Encode(bytes),
-    });
+  // A Firestore document is capped at 1MB, so the PDF (as base64) is split over
+  // judging_pdf (details + part 0 + 'parts') and judging_pdf_1, _2, … — the
+  // same layout as web (judging.js). A document without 'parts' is an older
+  // single-document upload.
+  static const judgingPdfPart = 700000;            // base64 chars per document
+  static const judgingPdfMaxBytes = 5 * 1024 * 1024;
+
+  static Future<int> _judgingPdfParts(String teamId) async {
+    final snap = await _db.collection(teamId).doc('judging_pdf').get();
+    if (!snap.exists) return 0;
+    return (snap.data()?['parts'] as num?)?.toInt() ?? 1;
   }
 
-  static Future<Map<String, dynamic>?> loadJudgingPdf(String teamId) async {
-    final snap = await _db.collection(teamId).doc('judging_pdf').get();
+  static Future<void> saveJudgingPdf(String teamId, Uint8List bytes, String name,
+      {String uploadedBy = ''}) async {
+    final col = _db.collection(teamId);
+    final b64 = base64Encode(bytes);
+    var oldParts = 0;
+    try { oldParts = await _judgingPdfParts(teamId); } catch (_) {}
+    final parts = max(1, (b64.length / judgingPdfPart).ceil());
+    String chunk(int i) => b64.substring(i * judgingPdfPart, min(b64.length, (i + 1) * judgingPdfPart));
+    // Extra parts first: readers go by the main document's 'parts'.
+    for (var i = 1; i < parts; i++) {
+      await col.doc('judging_pdf_$i').set({'data': chunk(i)});
+    }
+    await col.doc('judging_pdf').set({
+      'name': name,
+      'uploadedBy': uploadedBy,
+      'date': DateTime.now().toIso8601String().split('T')[0],
+      'parts': parts,
+      'data': chunk(0),
+    });
+    for (var i = parts; i < oldParts; i++) {
+      try { await col.doc('judging_pdf_$i').delete(); } catch (_) {}
+    }
+  }
+
+  /// The whole PDF as base64, or null when there's none.
+  static Future<String?> loadJudgingPdf(String teamId) async {
+    final col = _db.collection(teamId);
+    final snap = await col.doc('judging_pdf').get();
     if (!snap.exists) return null;
-    return snap.data();
+    final main = snap.data()!;
+    final parts = (main['parts'] as num?)?.toInt() ?? 1;
+    final rest = await Future.wait([for (var i = 1; i < parts; i++) col.doc('judging_pdf_$i').get()]);
+    if (rest.any((r) => !r.exists)) throw Exception('חלק מהמסמך חסר — העלה אותו מחדש');
+    return (main['data'] as String? ?? '') + rest.map((r) => r.data()?['data'] as String? ?? '').join();
   }
 
   static Future<void> deleteJudgingPdf(String teamId) async {
+    var parts = 1;
+    try { parts = await _judgingPdfParts(teamId); } catch (_) {}
+    for (var i = 1; i < parts; i++) {
+      try { await _db.collection(teamId).doc('judging_pdf_$i').delete(); } catch (_) {}
+    }
     await _db.collection(teamId).doc('judging_pdf').delete();
   }
 

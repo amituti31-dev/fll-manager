@@ -569,6 +569,14 @@ class _JudgingPdfCardState extends State<_JudgingPdfCard> {
     );
     if (result == null || result.files.single.bytes == null) return;
     final file = result.files.single;
+    if (file.bytes!.length > FirebaseService.judgingPdfMaxBytes) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('הקובץ גדול מדי (מקסימום 5MB)')),
+        );
+      }
+      return;
+    }
 
     setState(() => _uploading = true);
     try {
@@ -576,12 +584,13 @@ class _JudgingPdfCardState extends State<_JudgingPdfCard> {
         widget.prov.teamId!,
         file.bytes!,
         file.name,
+        uploadedBy: widget.prov.currentUser?.name ?? '',
       );
       await widget.prov.setJudgingPdfName(file.name);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('שגיאה בהעלאה: $e')),
+          const SnackBar(content: Text('שגיאה בהעלאת המסמך — בדוק את החיבור לאינטרנט ונסה שוב')),
         );
       }
     } finally {
@@ -594,7 +603,7 @@ class _JudgingPdfCardState extends State<_JudgingPdfCard> {
     try {
       final data = await FirebaseService.loadJudgingPdf(widget.prov.teamId!);
       if (data == null) return;
-      final bytes = base64Decode(data['data'] as String);
+      final bytes = base64Decode(data);
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/judging.pdf');
       await file.writeAsBytes(bytes);

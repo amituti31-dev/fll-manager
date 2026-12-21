@@ -300,11 +300,45 @@ async function addSelfToMembers(member) {
     await window.db.runTransaction(async tx => {
       const snap = await tx.get(ref);
       const members = (snap.exists && snap.data().members) || [];
-      if (members.some(m => m.email === member.email)) return;
+      // Dedupe by id, not email — several people may share one login (group email).
+      if (members.some(m => String(m.id) === String(member.id))) return;
       tx.set(ref, { members: [...members, member] }, { merge: true });
     });
     return true;
   } catch (e) { console.warn('Self-join failed:', e); return false; }
+}
+
+// ── Shared logins (group email) ──
+// Several members may sign in with the same email (one team account instead of
+// a personal email each). Each is still its own entry in state.members with its
+// own id; the device remembers which of them is using it (fll_member_id), and
+// asks when it doesn't know. The registry/rules key is still the email, so all
+// the people sharing it share its server-side role.
+function _emailEq(a, b) { return !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase(); }
+function membersForEmail(email) { return (state.members || []).filter(m => _emailEq(m.email, email)); }
+function _normName(n) { return String(n || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+function rememberMemberId(id) { try { localStorage.setItem('fll_member_id', String(id)); } catch (e) {} }
+function forgetMemberId() { try { localStorage.removeItem('fll_member_id'); } catch (e) {} }
+function rememberedMemberId() { try { return localStorage.getItem('fll_member_id'); } catch (e) { return null; } }
+// An id for a new member: the auth uid (as before) unless someone sharing this
+// login already has it.
+function newMemberIdFor(fbUser) {
+  const taken = id => (state.members || []).some(m => String(m.id) === String(id));
+  if (!taken(fbUser.uid)) return fbUser.uid;
+  let id;
+  do { id = fbUser.uid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); } while (taken(id));
+  return id;
+}
+// The registry role for an email: admin if any member using it is a mentor —
+// so picking a student profile on a shared mentor login never downgrades it.
+function registryRoleForEmail(email) {
+  return membersForEmail(email).some(m => m.role === 'admin') ? 'admin' : 'student';
+}
+// Remove the email's registry entry only when no remaining member uses it —
+// otherwise the others sharing the login would lose access.
+async function unregisterEmailIfUnused(email) {
+  if (!window.db || !email || membersForEmail(email).length) return;
+  try { await window.db.collection(window.FB_REGISTRY).doc(email.replace(/[.@]/g, '_')).delete(); } catch (e) {}
 }
 
 async function findTeamForUser(email) {

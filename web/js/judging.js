@@ -129,10 +129,21 @@ function deleteJudgingQuestion(id) {
 }
 
 // ─── Judging Document ────────────────────────────────
+// The uploaded document's details: web keeps them in admin-data.judgingDoc,
+// Android in settings.judgingPdfName — either one means there's a document.
+function judgingDocMeta() {
+  if (state.judgingDoc) return state.judgingDoc;
+  if (state.judgingPdfName) return { name: state.judgingPdfName, uploadedBy: '', date: '' };
+  return null;
+}
+function _judgingDocSub(doc) {
+  return [doc.uploadedBy, doc.date].filter(Boolean).map(sanitize).join(' · ');
+}
+
 function renderJudgingDoc() {
   const el = document.getElementById('judging-doc-card');
   if (!el) return;
-  const doc = state.judgingDoc;
+  const doc = judgingDocMeta();
 
   if (!doc) {
     el.innerHTML = `
@@ -150,7 +161,7 @@ function renderJudgingDoc() {
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div style="flex:1;min-width:0">
           <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${sanitize(doc.name)}">${sanitize(doc.name)}</div>
-          <div style="color:var(--text3);font-size:11px;margin-top:3px">${sanitize(doc.uploadedBy)} · ${sanitize(doc.date)}</div>
+          <div style="color:var(--text3);font-size:11px;margin-top:3px">${_judgingDocSub(doc)}</div>
         </div>
         <div style="display:flex;gap:8px;flex-shrink:0;align-items:center">
           <button class="btn btn-primary" style="font-size:13px;padding:8px 14px" data-action="open-judging-doc">📂 פתח מסמך</button>
@@ -173,23 +184,64 @@ async function uploadJudgingDoc(event) {
   event.target.value = '';
 
   if (!file.name.toLowerCase().endsWith('.pdf')) { notify('רק קבצי PDF מותרים', 'error'); return; }
-  if (file.size > 700 * 1024) { notify('הקובץ גדול מדי (מקסימום 700KB)', 'error'); return; }
+  if (file.size > JUDGING_PDF_MAX_BYTES) { notify('הקובץ גדול מדי (מקסימום 5MB)', 'error'); return; }
   if (!window.db || !window.FB_PROJECT) { notify('נדרש חיבור למסד הנתונים', 'error'); return; }
 
   notify('⏳ מעלה מסמך...', 'success');
   try {
     const base64 = await _fileToBase64(file);
     const meta = { name: file.name, uploadedBy: state.currentUser?.name || 'מנטור', date: new Date().toISOString().split('T')[0] };
-    await window.db.collection(window.FB_PROJECT).doc('judging_pdf').set({ ...meta, data: base64 });
+    await _writeJudgingPdf(base64, meta);
     state.judgingDoc = meta;
+    state.judgingPdfName = file.name;
+    // Android shows the document by settings.judgingPdfName.
+    await window.db.collection(window.FB_PROJECT).doc('settings').set({ judgingPdfName: file.name }, { merge: true });
     await saveState();
     renderJudgingDoc();
     renderScoringJudgingDoc();
     notify('📄 מסמך הועלה בהצלחה!', 'success');
   } catch(e) {
     console.error('Upload error:', e);
-    notify('שגיאה בהעלאת המסמך — ייתכן שהקובץ גדול מדי', 'error');
+    notify('שגיאה בהעלאת המסמך — בדוק את החיבור לאינטרנט ונסה שוב', 'error');
   }
+}
+
+// A Firestore document is capped at 1MB, so the PDF (as base64) is split over
+// judging_pdf (details + part 0 + parts count) and judging_pdf_1, _2, … —
+// the same layout Android's FirebaseService.saveJudgingPdf writes. A document
+// without 'parts' is an older single-document upload.
+const JUDGING_PDF_PART = 700000;              // base64 chars per document
+const JUDGING_PDF_MAX_BYTES = 5 * 1024 * 1024;
+
+async function _judgingPdfParts(col) {
+  const snap = await col.doc('judging_pdf').get();
+  return snap.exists ? (snap.data().parts || 1) : 0;
+}
+async function _writeJudgingPdf(base64, meta) {
+  const col = window.db.collection(window.FB_PROJECT);
+  const oldParts = await _judgingPdfParts(col).catch(() => 0);
+  const parts = Math.max(1, Math.ceil(base64.length / JUDGING_PDF_PART));
+  const chunk = i => base64.slice(i * JUDGING_PDF_PART, (i + 1) * JUDGING_PDF_PART);
+  // Extra parts first: readers go by the main document's 'parts'.
+  for (let i = 1; i < parts; i++) await col.doc('judging_pdf_' + i).set({ data: chunk(i) });
+  await col.doc('judging_pdf').set({ ...meta, parts, data: chunk(0) });
+  for (let i = parts; i < oldParts; i++) await col.doc('judging_pdf_' + i).delete().catch(() => {});
+}
+async function _readJudgingPdf() {
+  const col = window.db.collection(window.FB_PROJECT);
+  const snap = await col.doc('judging_pdf').get();
+  if (!snap.exists) return null;
+  const main = snap.data();
+  const parts = main.parts || 1;
+  const rest = await Promise.all(Array.from({ length: parts - 1 }, (_, i) => col.doc('judging_pdf_' + (i + 1)).get()));
+  if (rest.some(r => !r.exists)) throw new Error('missing judging_pdf part');
+  return (main.data || '') + rest.map(r => r.data().data || '').join('');
+}
+async function _deleteJudgingPdfDocs() {
+  const col = window.db.collection(window.FB_PROJECT);
+  const parts = await _judgingPdfParts(col).catch(() => 1);
+  for (let i = 1; i < parts; i++) await col.doc('judging_pdf_' + i).delete().catch(() => {});
+  await col.doc('judging_pdf').delete();
 }
 
 function _fileToBase64(file) {
@@ -203,16 +255,29 @@ function _fileToBase64(file) {
 
 async function openJudgingDoc() {
   if (!window.db || !window.FB_PROJECT) { notify('נדרש חיבור לאינטרנט', 'error'); return; }
+  // The desktop app hands new windows to the OS, which can't open a blob: URL —
+  // there the file is downloaded. In a browser the tab is opened right away,
+  // while this is still the user's click (opened after the await below, mobile
+  // browsers block it as a popup), and pointed at the PDF once it's loaded.
+  const isDesktopApp = /Electron/i.test(navigator.userAgent);
+  const win = isDesktopApp ? null : window.open('', '_blank');
   try {
-    const snap = await window.db.collection(window.FB_PROJECT).doc('judging_pdf').get();
-    if (!snap.exists) { notify('המסמך לא נמצא', 'error'); return; }
-    const { data } = snap.data();
+    const data = await _readJudgingPdf();
+    if (!data) { if (win) win.close(); notify('המסמך לא נמצא', 'error'); return; }
     const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
     const url   = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-    const a = document.createElement('a');
-    a.href = url; a.target = '_blank'; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    if (win) {
+      win.location.href = url;
+    } else {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = judgingDocMeta()?.name || 'judging.pdf';
+      document.body.appendChild(a); a.click(); a.remove();
+      if (isDesktopApp) notify('📥 המסמך הורד — פתח אותו מתיקיית ההורדות', 'success');
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch(e) {
+    if (win) win.close();
     console.error('Open error:', e);
     notify('שגיאה בפתיחת המסמך', 'error');
   }
@@ -222,7 +287,7 @@ async function openJudgingDoc() {
 function renderScoringJudgingDoc() {
   const el  = document.getElementById('sq-doc-card');
   if (!el) return;
-  const doc = state.judgingDoc;
+  const doc = judgingDocMeta();
   if (!doc) {
     el.innerHTML = `
       <div class="card-header" style="margin-bottom:10px"><span class="card-icon">📄</span><span class="card-title">מסמך חדר שיפוט</span></div>
@@ -236,7 +301,7 @@ function renderScoringJudgingDoc() {
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div style="flex:1;min-width:0">
           <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sanitize(doc.name)}</div>
-          <div style="color:var(--text3);font-size:11px;margin-top:3px">${sanitize(doc.uploadedBy)} · ${sanitize(doc.date)}</div>
+          <div style="color:var(--text3);font-size:11px;margin-top:3px">${_judgingDocSub(doc)}</div>
         </div>
         <div style="display:flex;gap:8px;flex-shrink:0;align-items:center">
           <button class="btn btn-primary" style="font-size:13px;padding:8px 14px" data-action="open-judging-doc">📂 פתח מסמך</button>
@@ -253,9 +318,11 @@ async function deleteJudgingDoc() {
   if (!state.isAdmin) return;
   if (!confirm('למחוק את המסמך?')) return;
   if (window.db && window.FB_PROJECT) {
-    try { await window.db.collection(window.FB_PROJECT).doc('judging_pdf').delete(); } catch(e) {}
+    try { await _deleteJudgingPdfDocs(); } catch(e) {}
+    try { await window.db.collection(window.FB_PROJECT).doc('settings').set({ judgingPdfName: null }, { merge: true }); } catch(e) {}
   }
   state.judgingDoc = null;
+  state.judgingPdfName = null;
   await saveState();
   renderJudgingDoc();
   renderScoringJudgingDoc();

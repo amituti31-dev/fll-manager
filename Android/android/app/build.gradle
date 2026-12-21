@@ -5,6 +5,20 @@ plugins {
     id "com.google.gms.google-services"
 }
 
+// Release signing key — the same key must sign every release, or phones refuse
+// the update. It lives OUTSIDE the repo (never commit it): key.properties in
+// ~/fll-manager-signing/ (or android/key.properties), with storePassword,
+// keyPassword, keyAlias and storeFile. Back that folder up — if the key is
+// lost, every user has to uninstall and reinstall the app.
+def keyProps = new Properties()
+def keyPropsFile = rootProject.file('key.properties')
+if (!keyPropsFile.exists()) {
+    keyPropsFile = new File(System.getProperty('user.home'), 'fll-manager-signing/key.properties')
+}
+if (keyPropsFile.exists()) {
+    keyPropsFile.withInputStream { keyProps.load(it) }
+}
+
 android {
     namespace "com.example.fll_manager"
     compileSdk flutter.compileSdkVersion
@@ -28,9 +42,20 @@ android {
         versionName flutter.versionName
     }
 
+    signingConfigs {
+        if (keyProps['storeFile']) {
+            release {
+                storeFile file(keyProps['storeFile'])
+                storePassword keyProps['storePassword']
+                keyAlias keyProps['keyAlias']
+                keyPassword keyProps['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            signingConfig keyProps['storeFile'] ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             shrinkResources false
         }
@@ -39,6 +64,14 @@ android {
 
 flutter {
     source '../..'
+}
+
+// Never ship a release signed with this computer's debug key: it differs on
+// every machine, and phones would refuse it as an update.
+gradle.taskGraph.whenReady { graph ->
+    if (!keyProps['storeFile'] && graph.allTasks.any { it.name.toLowerCase().contains('release') }) {
+        throw new GradleException('Missing release signing key: put key.properties in ~/fll-manager-signing/ (see android/app/build.gradle)')
+    }
 }
 
 dependencies {
