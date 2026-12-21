@@ -909,7 +909,7 @@
             <div class="card-header"><span class="card-icon">ℹ️</span><span class="card-title">אודות</span></div>
             <p style="color:var(--text2);font-size:13px;line-height:1.8">
               <strong>FLL Team Manager</strong><br>
-              גרסה 1.0.51<br>
+              גרסה 1.0.52<br>
               פותח עבור קבוצות FIRST LEGO League
             </p>
             <div style="margin-top:12px;background:var(--surface2);border-radius:10px;padding:12px">
@@ -939,6 +939,14 @@
               <button class="btn btn-ghost" data-action="sb-close-board" title="חזרה לרשימה">→ לוחות</button>
               <b id="sb-editor-title" style="font-size:14px;margin:0 6px"></b>
               <span style="width:1px;height:22px;background:var(--border);margin:0 2px;flex-shrink:0"></span>
+              <div class="sb-tools">
+                <button class="btn btn-ghost sb-tool" data-action="sb-set-tool" data-arg="pen" title="עט — ציור חופשי (P)">✏️ עט</button>
+                <button class="btn btn-ghost sb-tool" data-action="sb-set-tool" data-arg="line" title="קו ישר (L)">📏 קו</button>
+                <button class="btn btn-ghost sb-tool" data-action="sb-set-tool" data-arg="route" title="מסלול עם חצים — נקודה אחרי נקודה (R)">➡️ מסלול</button>
+                <button class="btn btn-ghost sb-tool" data-action="sb-set-tool" data-arg="eraser" title="מחק — גררו על קו (E)">🧽 מחק</button>
+              </div>
+              <button class="btn btn-ghost sb-tool" id="sb-shapes-btn" data-action="sb-toggle-shapes" title="זיהוי צורות: קו, מלבן, עיגול ומשולש מתיישרים">🪄 צורות</button>
+              <span style="width:1px;height:22px;background:var(--border);margin:0 2px;flex-shrink:0"></span>
               <div class="sb-colors" id="sb-colors">
                 <div class="sb-color" style="background:#ff4d6d" data-action="sb-set-color" data-arg="#ff4d6d"></div>
                 <div class="sb-color" style="background:#3d7fff" data-action="sb-set-color" data-arg="#3d7fff"></div>
@@ -954,7 +962,8 @@
               <button class="btn btn-ghost sb-width-btn" data-w="18" data-action="sb-set-width" data-arg="18" title="קו עבה" style="line-height:1">█</button>
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-              <button class="btn btn-ghost" data-action="sb-undo" title="בטל קו אחרון">↩ בטל</button>
+              <button class="btn btn-ghost" data-action="sb-undo" title="בטל (Ctrl+Z)">↩</button>
+              <button class="btn btn-ghost" data-action="sb-redo" title="בצע שוב (Ctrl+Y)">↪</button>
               <button class="btn btn-ghost" data-action="sb-clear-drawing" title="מחק את כל הציור">🗑 נקה</button>
               <label class="btn btn-ghost admin-only" style="cursor:pointer" title="תמונת רקע">
                 📸 רקע
@@ -965,6 +974,14 @@
               <button class="btn btn-ghost" id="sb-delete-board" data-action="sb-delete-board" style="color:var(--red)">מחק לוח</button>
               <button class="btn btn-success" id="sb-save-btn" data-action="sb-save-board">💾 שמור</button>
             </div>
+          </div>
+          <div class="sb-runs" id="sb-runs"></div>
+          <div class="sb-hint-row">
+            <span id="sb-hint" class="sb-hint"></span>
+            <span id="sb-route-actions" style="display:none">
+              <button class="btn btn-success" style="font-size:12px;padding:4px 12px" data-action="sb-finish-route">✔ סיים מסלול</button>
+              <button class="btn btn-ghost" style="font-size:12px;padding:4px 10px" data-action="sb-cancel-route">✕ בטל</button>
+            </span>
           </div>
           <div class="sb-canvas-wrap" id="sb-canvas-wrap">
             <canvas id="strategy-canvas"></canvas>

@@ -116,7 +116,7 @@ class _RootRouter extends StatefulWidget {
 }
 
 class _RootRouterState extends State<_RootRouter> {
-  static const _currentVersion = '1.0.51';
+  static const _currentVersion = '1.0.52';
   bool _updateChecked = false;
 
   // Check for an update as soon as the app opens — on the login screen too,

@@ -721,19 +721,47 @@ class DrawnStroke {
   final List<StrokePoint> points;
   final int colorValue;
   final double width;
-  DrawnStroke({required this.points, required this.colorValue, required this.width});
+  /// How the stroke was made: 'line' | 'poly' | 'rect' | 'ellipse' | 'route'
+  /// (null = freehand). Every shape is still stored as its points.
+  final String? type;
+  /// Arrowhead at the end of every segment (a route).
+  final bool arrows;
+  /// Id of the board run ([BoardRun]) this stroke belongs to.
+  final int? run;
+  DrawnStroke({required this.points, required this.colorValue, required this.width,
+      this.type, this.arrows = false, this.run});
   factory DrawnStroke.fromMap(Map<String, dynamic> m) => DrawnStroke(
     points: (m['pts'] as List)
         .map((p) => StrokePoint.fromMap(Map<String, dynamic>.from(p as Map)))
         .toList(),
     colorValue: (m['color'] as num).toInt(),
     width: (m['width'] as num? ?? 6).toDouble(),
+    type: m['type'] as String?,
+    arrows: m['arrows'] == true,
+    run: (m['run'] as num?)?.toInt(),
   );
   Map<String, dynamic> toMap() => {
     'pts': points.map((p) => p.toMap()).toList(),
     'color': colorValue,
     'width': width,
+    if (type != null) 'type': type,
+    if (arrows) 'arrows': true,
+    if (run != null) 'run': run,
   };
+}
+
+/// A named run on a strategy board (shared with web): its strokes carry its id.
+class BoardRun {
+  final int id;
+  String name;
+  final int colorValue;
+  BoardRun({required this.id, required this.name, required this.colorValue});
+  factory BoardRun.fromMap(Map<String, dynamic> m) => BoardRun(
+    id: (m['id'] as num).toInt(),
+    name: m['name'] as String? ?? '',
+    colorValue: (m['color'] as num? ?? 0xFFFF4D6D).toInt(),
+  );
+  Map<String, dynamic> toMap() => {'id': id, 'name': name, 'color': colorValue};
 }
 
 /// Strategy board (shared with web, v2): points are fractions (0..1) of a fixed
@@ -747,6 +775,7 @@ class StrategyBoard {
   String title;
   final String? backgroundBase64;
   final List<DrawnStroke> strokes;
+  final List<BoardRun> runs;
   final String date;
   final String author;
 
@@ -755,6 +784,7 @@ class StrategyBoard {
     required this.title,
     this.backgroundBase64,
     required this.strokes,
+    this.runs = const [],
     required this.date,
     required this.author,
   });
@@ -781,6 +811,9 @@ class StrategyBoard {
       title: m['title'] as String? ?? '',
       backgroundBase64: m['bg'] as String?,
       strokes: strokes,
+      runs: (m['runs'] as List? ?? [])
+          .map((r) => BoardRun.fromMap(Map<String, dynamic>.from(r as Map)))
+          .toList(),
       date: m['date'] as String? ?? '',
       author: m['author'] as String? ?? '',
     );
@@ -791,6 +824,7 @@ class StrategyBoard {
     'title': title,
     if (backgroundBase64 != null) 'bg': backgroundBase64,
     'strokes': strokes.map((s) => s.toMap()).toList(),
+    'runs': runs.map((r) => r.toMap()).toList(),
     'date': date,
     'author': author,
     'v': 2,
